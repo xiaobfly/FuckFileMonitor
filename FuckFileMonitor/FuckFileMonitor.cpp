@@ -1,14 +1,16 @@
 ﻿// FuckFileMonitor.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
-#include <iostream>
-#include <io.h>
-#include <map>
+#include <array>
+#include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <io.h>
+#include <new>
 #include <string>
 #include <vector>
-#include <algorithm>
-#include <Windows.h>
+
+constexpr char kNameXorKey = 'x';
 
 struct FileInformation
 {
@@ -17,54 +19,25 @@ struct FileInformation
     char picName[64];
 };
 
-std::vector<std::string> split(std::string srcStr, const std::string& delim)
-{
-	int nPos = 0;
-	std::vector<std::string> vec;
-	nPos = srcStr.find(delim.c_str());
-	while (-1 != nPos)
-	{
-		std::string temp = srcStr.substr(0, nPos);
-		vec.push_back(temp);
-		srcStr = srcStr.substr(nPos + 1);
-		nPos = srcStr.find(delim.c_str());
-	}
-	vec.push_back(srcStr);
-	return vec;
-}
-
-std::string getCurrentDirectory()
-{
-    char moduleFileName[MAX_PATH * 4] = { 0 };
-    GetModuleFileNameA(NULL, moduleFileName, MAX_PATH * 4);
-
-    std::string workingFolder(moduleFileName);
-    size_t pos = workingFolder.find_last_of("\\");
-    return workingFolder.substr(0, pos + 1);
-}
-
 std::string getPathFileName(const std::string& path)
 {
     std::string name(path);
     auto pos = name.rfind('\\');
+    if (std::string::npos == pos)
+    {
+        pos = name.rfind('/');
+    }
     if (std::string::npos != pos)
     {
         name = name.substr(pos + 1);
     }
-    else
-    {
-        auto pos = name.rfind('/');
-        if (std::string::npos != pos)
-        {
-            name = name.substr(pos + 1);
-        }
-    }
     return name;
 }
 
-bool getDirectoryFiles(const std::string& dir, std::vector<std::string>& files)
+std::vector<std::string> getDirectoryFiles(const std::string& dir)
 {
-    struct _finddata_t fileinfo;
+    std::vector<std::string> files;
+    struct _finddata_t fileinfo = {};
     auto hFile = _findfirst((dir + "\\*.*").c_str(), &fileinfo);
     if (hFile != -1)
     {
@@ -72,208 +45,272 @@ bool getDirectoryFiles(const std::string& dir, std::vector<std::string>& files)
         {
             if (!(fileinfo.attrib & _A_SUBDIR))
             {
-                if (strcmp(fileinfo.name, ".") != 0 && strcmp(fileinfo.name, "..") != 0)
+                if (std::strcmp(fileinfo.name, ".") != 0 && std::strcmp(fileinfo.name, "..") != 0)
+                {
                     files.push_back(dir + "\\" + fileinfo.name);
+                }
             }
         } while (_findnext(hFile, &fileinfo) == 0);
         _findclose(hFile);
     }
-    return !files.empty();
+    return files;
 }
 
-bool getFileContent(const std::string& path, size_t offset, char** buffer, size_t* size)
+std::vector<char> getFileContent(const std::string& path)
 {
     std::ifstream in(path, std::ios::in | std::ios::binary | std::ios::ate);
     if (!in.is_open())
     {
-        printf("open file fail!\n");
-        return false;
-    }
-    auto fsize = in.tellg();
-    if (fsize >= ULONG_MAX || fsize <= offset)
-    {
-        printf("file size over memory! f:%d, o:%d\n", (size_t)fsize, offset);
-        return false;
+        std::printf("open file fail!\n");
+        return {};
     }
 
-    if (size)
+    const auto end = in.tellg();
+    if (end == std::ifstream::pos_type(-1))
     {
-        *size = (size_t)fsize;
+        std::printf("get file size fail!\n");
+        return {};
     }
 
-    if (buffer)
+    const auto total = static_cast<size_t>(static_cast<std::streamoff>(end));
+    if (total == 0)
     {
-        auto s = (int)fsize - offset;
-        auto b = new char[s];
-        in.seekg(offset, std::ios::beg);
-        in.read(b, s);
-
-        *buffer = b;
-        if (size)
-        {
-            *size = s;
-        }
+        std::printf("file is empty!\n");
+        return {};
     }
-    
+
+    std::vector<char> data;
+    try
+    {
+        data.resize(total);
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::printf("out of memory!\n");
+        return {};
+    }
+
+    in.seekg(0, std::ios::beg);
+    in.read(data.data(), static_cast<std::streamsize>(data.size()));
+    if (in.gcount() != static_cast<std::streamsize>(data.size()))
+    {
+        std::printf("read file fail!\n");
+        return {};
+    }
+
     in.close();
-    return true;
+    return data;
 }
 
-bool setFileContent(const std::string& path, char* buffer, size_t size)
+bool setFileContent(const std::string& path, const char* buffer, size_t size, bool append)
 {
     if (!buffer || !size)
     {
-        printf("parameter fail!\n");
+        std::printf("parameter fail!\n");
         return false;
     }
-    std::ofstream out(path, std::ios::out | std::ios::binary | std::ios::app);
+
+    auto mode = std::ios::out | std::ios::binary;
+    if (append)
+    {
+        mode |= std::ios::app;
+    }
+    else
+    {
+        mode |= std::ios::trunc;
+    }
+
+    std::ofstream out(path, mode);
     if (!out.is_open())
     {
-        printf("open write file fail!\n");
+        std::printf("open write file fail!\n");
         return false;
     }
-    out.write(buffer, size);
+
+    out.write(buffer, static_cast<std::streamsize>(size));
+    if (!out)
+    {
+        std::printf("write file fail!\n");
+        return false;
+    }
+
     out.close();
+    if (!out)
+    {
+        std::printf("close file fail!\n");
+        return false;
+    }
     return true;
 }
 
 bool encrypt(const std::string& pic, const std::string& zip, const std::string& save)
 {
-    size_t size = 0;
-    char* buf = nullptr;
     bool result = false;
+    bool outputStarted = false;
     do
     {
-        FileInformation fileInfo = { 0 };
-        std::string name = getPathFileName(zip);
-        int length = name.length() < sizeof(fileInfo.picName) ? name.length() : sizeof(fileInfo.picName);
-        name.copy(fileInfo.picName, length);
+        FileInformation fileInfo = {};
+        const auto name = getPathFileName(zip);
+        if (name.empty() || name.length() >= sizeof(fileInfo.picName))
+        {
+            std::printf("volume name too long: %s\n", name.c_str());
+            break;
+        }
+        name.copy(fileInfo.picName, name.length());
 
-        for (size_t i = 0; i < _countof(fileInfo.picName); i++)
+        for (size_t i = 0; i < sizeof(fileInfo.picName); ++i)
         {
             if (fileInfo.picName[i])
             {
-                fileInfo.picName[i] ^= 'x';
+                fileInfo.picName[i] ^= kNameXorKey;
             }
         }
 
-        if (!getFileContent(pic, 0, &buf, &size))
         {
-            printf("get file size fail!\n");
-            break;
+            const auto picData = getFileContent(pic);
+            if (picData.empty())
+            {
+                std::printf("get file content fail!\n");
+                break;
+            }
+
+            fileInfo.picSize = picData.size();
+            outputStarted = true;
+            if (!setFileContent(save, picData.data(), picData.size(), false))
+            {
+                std::printf("set file content fail!\n");
+                break;
+            }
         }
 
-        fileInfo.picSize = size;
-        if (!setFileContent(save, buf, size))
         {
-            printf("set file content fail!\n");
-            break;
+            const auto zipData = getFileContent(zip);
+            if (zipData.empty())
+            {
+                std::printf("get file content fail!\n");
+                break;
+            }
+
+            fileInfo.encSize = zipData.size();
+            if (!setFileContent(save, zipData.data(), zipData.size(), true))
+            {
+                std::printf("set file content fail!\n");
+                break;
+            }
         }
 
-        if (buf)
+        std::array<char, sizeof(FileInformation)> trailer = {};
+        std::memcpy(trailer.data(), &fileInfo, sizeof(fileInfo));
+        if (!setFileContent(save, trailer.data(), trailer.size(), true))
         {
-            size = 0;
-            delete[] buf;
-        }
-
-        if (!getFileContent(zip, 0, &buf, &size))
-        {
-            printf("get file size fail!\n");
-            break;
-        }
-
-        fileInfo.encSize = size;
-        if (!setFileContent(save, buf, size))
-        {
-            printf("set file content fail!\n");
-            break;
-        }
-
-        if (!setFileContent(save, (char*)&fileInfo, sizeof(fileInfo)))
-        {
-            printf("set file content fail!\n");
+            std::printf("set file content fail!\n");
             break;
         }
 
         result = true;
-
     } while (false);
-    
-    if (buf)
+
+    if (!result && outputStarted)
     {
-        size = 0;
-        delete[] buf;
+        std::remove(save.c_str());
     }
     return result;
 }
 
-bool decrypt(const std::string & zip, const std::string& saveDir)
+bool isValidFileName(const std::string& name)
 {
-    size_t size = 0;
-    char* buf = nullptr;
+    if (name.empty() || name == "." || name == "..")
+    {
+        return false;
+    }
+    if (name.find("..") != std::string::npos)
+    {
+        return false;
+    }
+    return name.find_first_of("\\/:*?\"<>|") == std::string::npos;
+}
+
+bool decrypt(const std::string& zip, const std::string& saveDir)
+{
+    const auto content = getFileContent(zip);
+    if (content.empty())
+    {
+        std::printf("get file content fail!\n");
+        return false;
+    }
+
     bool result = false;
     do
     {
-        FileInformation fileInfo = { 0 };
-        if (!getFileContent(zip, 0, &buf, &size))
+        if (content.size() < sizeof(FileInformation))
         {
-            printf("get file content fail!\n");
-            return false;
+            std::printf("file too small!\n");
+            break;
         }
 
-        auto pFileInfo = (FileInformation*)& buf[size - sizeof(fileInfo)];
-        if (!pFileInfo)
+        FileInformation fileInfo = {};
+        std::memcpy(&fileInfo, content.data() + content.size() - sizeof(FileInformation), sizeof(FileInformation));
+
+        const auto payloadSize = content.size() - sizeof(FileInformation);
+        if (fileInfo.picSize > payloadSize || fileInfo.encSize > payloadSize - fileInfo.picSize)
         {
-            printf("get file information fail!\n");
-            return false;
+            std::printf("analyze file information fail!\n");
+            break;
         }
 
-        if (pFileInfo->encSize >= size || pFileInfo->picSize >= size)
+        size_t nameLength = 0;
+        while (nameLength < sizeof(fileInfo.picName) && fileInfo.picName[nameLength] != '\0')
         {
-            printf("analyze file information fail!\n");
-            return false;
+            ++nameLength;
+        }
+        if (nameLength == 0 || nameLength == sizeof(fileInfo.picName))
+        {
+            std::printf("get file information name fail!\n");
+            break;
         }
 
-        std::string picName(pFileInfo->picName);
-        if (picName.empty())
+        std::string picName(fileInfo.picName, nameLength);
+        for (size_t i = 0; i < picName.length(); ++i)
         {
-            printf("get file information name fail!\n");
-            return false;
+            picName[i] ^= kNameXorKey;
         }
 
-        for (size_t i = 0; i < picName.length(); i++)
+        if (!isValidFileName(picName))
         {
-            picName[i] ^= 'x';
+            std::printf("invalid file name in container!\n");
+            break;
         }
 
-        auto path = saveDir + "\\" + picName;
-        if (!setFileContent(path, &buf[pFileInfo->picSize], pFileInfo->encSize))
+        const auto path = saveDir + "\\" + picName;
+        if (!setFileContent(path, content.data() + fileInfo.picSize, fileInfo.encSize, false))
         {
-            printf("set file content fail!\n");
-            return false;
+            std::printf("set file content fail!\n");
+            break;
         }
 
         result = true;
-
     } while (false);
 
-    if (buf)
-    {
-        size = 0;
-        delete[] buf;
-    }
     return result;
 }
 
-int main(int argv, char* argc[])
+void printUsage()
 {
-    if (argv < 4)
+    std::printf("usage:\n");
+    std::printf("  FuckFileMonitor.exe encrypt <picDir> <volumeDir> <outDir>\n");
+    std::printf("  FuckFileMonitor.exe decrypt <unused> <inDir> <outDir>\n");
+}
+
+int main(int argc, char* argv[])
+{
+    if (argc < 5)
     {
-        printf("parameter fail! - exe encrypt pic.png enc_files dec_files \n");
+        printUsage();
         return 1;
     }
+
+    const std::string type(argv[1]);
     bool enc = false;
-    std::string type(argc[1]);
     if (type == "encrypt")
     {
         enc = true;
@@ -284,60 +321,82 @@ int main(int argv, char* argc[])
     }
     else
     {
-        printf("parameter fail! - exe encrypt pic.png enc_files dec_files \n");
+        printUsage();
         return 1;
     }
 
-    std::string picDir(argc[2]);
+    const std::string picDir(argv[2]);
     std::vector<std::string> picfiles;
     if (enc)
     {
-        if (!getDirectoryFiles(picDir, picfiles) || picfiles.empty())
+        picfiles = getDirectoryFiles(picDir);
+        if (picfiles.empty())
         {
-            printf("get picfiles fail!\n");
+            std::printf("get picfiles fail!\n");
             return 1;
         }
     }
 
-    std::string tmpDir(argc[3]);
-    std::vector<std::string> files;
-    if (!getDirectoryFiles(tmpDir, files) || files.empty())
+    const std::string inputDir(argv[3]);
+    const auto files = getDirectoryFiles(inputDir);
+    if (files.empty())
     {
-        printf("get files fail!\n");
+        std::printf("get files fail!\n");
         return 1;
     }
-    
-    std::string doneDir(argc[4]);
-    for (size_t i = 0, j = 0, k = 0; i < files.size(); i++, j++)
-    {        
+
+    const std::string outputDir(argv[4]);
+    size_t failures = 0;
+    for (size_t i = 0, j = 0, k = 0; i < files.size(); ++i, ++j)
+    {
         if (enc)
         {
             if (j >= picfiles.size())
             {
                 j = 0;
-                k++;
+                ++k;
             }
-			auto tmp = split(getPathFileName(picfiles[j]), ".");
-			if (tmp.empty() || tmp.size() < 2)
-			{
-				continue;
-			}
-            std::string name = doneDir + std::string("\\" + tmp[0] + std::to_string(k) + "." + tmp[1]);
-            printf("encrypt %s - %s - %s\n", picfiles[j].c_str(), files[i].c_str(), name.c_str());
+
+            const auto picName = getPathFileName(picfiles[j]);
+            const auto dot = picName.rfind('.');
+            if (dot == std::string::npos || dot == 0 || dot + 1 >= picName.length())
+            {
+                std::printf("unsupported picture name: %s\n", picfiles[j].c_str());
+                ++failures;
+                continue;
+            }
+
+            const auto stem = picName.substr(0, dot);
+            const auto extension = picName.substr(dot + 1);
+            const auto name = outputDir + "\\" + stem + std::to_string(k) + "." + extension;
+            std::printf("encrypt %s - %s - %s\n", picfiles[j].c_str(), files[i].c_str(), name.c_str());
 
             if (encrypt(picfiles[j], files[i], name))
             {
-                printf("encrypt %s - %s - %s done!\n", picfiles[j].c_str(), files[i].c_str(), name.c_str());
+                std::printf("encrypt %s - %s - %s done!\n", picfiles[j].c_str(), files[i].c_str(), name.c_str());
+            }
+            else
+            {
+                ++failures;
             }
         }
         else
         {
-            if (decrypt(files[i], doneDir))
+            if (decrypt(files[i], outputDir))
             {
-                printf("decrypt %s - %s done!\n", files[i].c_str(), doneDir.c_str());
+                std::printf("decrypt %s - %s done!\n", files[i].c_str(), outputDir.c_str());
+            }
+            else
+            {
+                ++failures;
             }
         }
     }
 
+    if (failures > 0)
+    {
+        std::printf("%zu file(s) failed.\n", failures);
+        return 1;
+    }
     return 0;
 }

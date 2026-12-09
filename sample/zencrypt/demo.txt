@@ -1,0 +1,1 @@
+Demo input for FuckFileMonitor. Replace this file with the data you want to encrypt.

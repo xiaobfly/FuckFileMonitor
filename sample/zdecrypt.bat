@@ -1,22 +1,40 @@
 @echo off
-SETLOCAL ENABLEDELAYEDEXPANSION
+setlocal
 
-rem 需要解密后内容存放的目录
-set _dec_dir_=zdecrypt
+rem Folder with disguised images to decrypt.
+set "_in_dir_=incoming"
+rem Workspace for recovered volumes.
+set "_tmp_dir_=tmp"
+rem Folder for extracted files.
+set "_dec_dir_=zdecrypt"
+rem Carrier folder required by the exe argument list; decrypt does not read it.
+set "_pic_img_=pic"
 
-rem 需要解密的内容
-set _done_dir=done
+if not exist "%_in_dir_%" (
+    mkdir "%_in_dir_%"
+    echo Put the disguised images in "%_in_dir_%" and run again.
+    exit /b 1
+)
+if not exist "%_pic_img_%" (
+    echo Picture folder not found: "%_pic_img_%"
+    exit /b 1
+)
 
-rem 伪装的图片目录,需要和加密一样
-set _pic_img_=pic
+if exist "%_tmp_dir_%" rmdir /S /Q "%_tmp_dir_%"
+mkdir "%_tmp_dir_%" || goto :fail
+if not exist "%_dec_dir_%" mkdir "%_dec_dir_%" || goto :fail
 
-rem 设置加密密码
-set _password_=123456
+.\FuckFileMonitor.exe decrypt "%_pic_img_%" "%_in_dir_%" "%_tmp_dir_%"
+if errorlevel 1 goto :fail
 
-del /Q tmp\*.*
+.\7z.exe x -aou -p -o"%_dec_dir_%" "%_tmp_dir_%\*.7z.*"
+if errorlevel 1 goto :fail
 
-mkdir tmp
-mkdir %_dec_dir_%
+echo Done. Decrypted files are in "%_dec_dir_%".
+exit /b 0
 
-.\FuckFileMonitor.exe decrypt %_pic_img_% %_done_dir% tmp
-.\7z.exe x -aoa -p%_password_% -o%_dec_dir_% tmp/*.7z.*
+:fail
+echo Decryption failed.
+if exist "%_tmp_dir_%" rmdir /S /Q "%_tmp_dir_%"
+pause
+exit /b 1
